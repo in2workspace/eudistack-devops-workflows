@@ -53,9 +53,24 @@ on:
         required: false
         type: string
         default: '25'
+      enable-audit:
+        description: >-
+          Build with the private audit starter (Gradle -PenableAudit=true, Docker ENABLE_AUDIT=true) and check,
+          before the image is published, that its JAR carries the starter and the audit adapter. Requires
+          PACKAGES_READ_TOKEN: without it the build fails (DT-002 AD-12)
+        required: false
+        type: boolean
+        default: false
+      app_dir:
+        description: Directory of the image that holds the application JAR, checked when enable-audit is true
+        required: false
+        type: string
+        default: /app
     secrets:
       PACKAGES_READ_TOKEN:
-        description: Optional classic PAT with read:packages access to dependency repositories
+        description: >-
+          Classic PAT with read:packages access to dependency repositories. Required with enable-audit; there is
+          no fallback to github.token, which cannot read the package of another repository
         required: false
       SONAR_TOKEN:
         description: SonarCloud authentication token
@@ -142,9 +157,10 @@ jobs:
 
       - name: Build, test, generate SBOM and run SonarCloud
         env:
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: ./gradlew build cyclonedxBom sonar --info
+          AUDIT_FLAG: ${{ inputs.enable-audit && '-PenableAudit=true' || '' }}
+        run: ./gradlew build cyclonedxBom sonar --info ${AUDIT_FLAG:+"${AUDIT_FLAG}"}
 
       - name: Upload test reports
         if: failure()
@@ -218,7 +234,52 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Build and push RC image
+      # Built and loaded locally first, so its JAR can be checked before anything is published.
+      - name: Build RC image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          load: true
+          push: false
+          build-args: |
+            SKIP_TESTS=true
+            ENABLE_AUDIT=${{ inputs.enable-audit && 'true' || '' }}
+            GITHUB_ACTOR=${{ github.actor }}
+            GITHUB_TOKEN=${{ secrets.PACKAGES_READ_TOKEN }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          provenance: false
+
+      # DT-002 AD-12, fourth layer: an image built without the audit starter would start on the no-op adapter.
+      - name: Verify the audit starter in the image
+        if: inputs.enable-audit
+        env:
+          IMAGE_TAG: ${{ steps.metadata.outputs.image }}:${{ steps.metadata.outputs.rc_tag }}
+          APP_DIR: ${{ inputs.app_dir }}
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          container="$(docker create "${IMAGE_TAG}")"
+          docker cp "${container}:${APP_DIR}/." "${workdir}"
+          docker rm "${container}" > /dev/null
+          mapfile -t jars < <(find "${workdir}" -maxdepth 1 -name '*.jar')
+          if [[ "${#jars[@]}" -ne 1 ]]; then
+            echo "::error::Expected one application JAR in ${APP_DIR} of the image, found ${#jars[@]}."
+            exit 1
+          fi
+          entries="$(unzip -Z1 "${jars[0]}")"
+          if ! grep -Eq '^BOOT-INF/lib/auditoria-spring-boot-starter-[^/]+\.jar$' <<< "${entries}"; then
+            echo "::error::The image JAR has no BOOT-INF/lib/auditoria-spring-boot-starter-*.jar: it was built without the audit starter."
+            exit 1
+          fi
+          if ! grep -Eq '^BOOT-INF/classes/.+/StarterAuditTrailAdapter\.class$' <<< "${entries}"; then
+            echo "::error::The image JAR has no BOOT-INF/classes/**/StarterAuditTrailAdapter.class: src/audit was left out."
+            exit 1
+          fi
+          echo "Audit starter and adapter present in $(basename "${jars[0]}")."
+
+      # Same context and arguments as the build checked above: buildx takes every layer from its cache, so
+      # the image published is the one verified.
+      - name: Push RC image
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -226,8 +287,9 @@ jobs:
           push: true
           build-args: |
             SKIP_TESTS=true
+            ENABLE_AUDIT=${{ inputs.enable-audit && 'true' || '' }}
             GITHUB_ACTOR=${{ github.actor }}
-            GITHUB_TOKEN=${{ secrets.PACKAGES_READ_TOKEN || github.token }}
+            GITHUB_TOKEN=${{ secrets.PACKAGES_READ_TOKEN }}
           tags: ${{ steps.metadata.outputs.tags }}
           provenance: false
 
