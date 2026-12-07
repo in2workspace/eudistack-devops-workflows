@@ -332,8 +332,10 @@ jobs:
                 tenant_type   VARCHAR(20)  NOT NULL DEFAULT 'simple',
                 status        VARCHAR(20)  NOT NULL DEFAULT 'active',
                 created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
-                updated_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+                updated_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+                power_domain  VARCHAR(64)
             );
+            ALTER TABLE public.tenant_registry ADD COLUMN IF NOT EXISTS power_domain VARCHAR(64);
             INSERT INTO public.tenant_registry (schema_name, display_name, tenant_type)
             VALUES ('sandbox', 'EUDIStack Sandbox', 'multi_org')
             ON CONFLICT (schema_name) DO NOTHING;
