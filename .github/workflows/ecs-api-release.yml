@@ -48,6 +48,14 @@ on:
         required: false
         type: string
         default: '30'
+      attest_provenance:
+        description: >-
+          Create GitHub artifact attestations (image provenance and release evidence). GitHub only offers
+          them to private repositories on plans that include them; set false there. Cosign signatures and
+          the SBOM are kept either way.
+        required: false
+        type: boolean
+        default: true
       java_version:
         description: Java version used to build the application
         required: false
@@ -270,6 +278,7 @@ jobs:
             "${IMAGE}@${DIGEST}"
 
       - name: Attest build provenance
+        if: ${{ inputs.attest_provenance }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ steps.metadata.outputs.image }}
@@ -502,6 +511,7 @@ jobs:
             release-evidence.json
 
       - name: Attest release evidence
+        if: ${{ inputs.attest_provenance }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
