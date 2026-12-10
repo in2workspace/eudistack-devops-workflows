@@ -67,13 +67,32 @@ and `ARG GITHUB_TOKEN` in the stage that runs Gradle.
 
 These workflows request `packages: read`. Caller workflows must allow that
 permission too; reusable workflows cannot elevate the caller's permissions.
-The default token must have read access to the dependency package. For packages
-in another private repository, such as
+For packages in another private repository, such as
 `in2workspace/eudistack-platform-audit-starter`, pass `PACKAGES_READ_TOKEN`
-as a reusable-workflow secret when the default token cannot access them. Use a
-classic PAT with `read:packages` whose owner has read access to the package
-repository (and authorize organization SSO if required). Pass this secret to
-each API, CodeQL, and license workflow call, explicitly or via `secrets: inherit`.
+as a reusable-workflow secret. Use a classic PAT with `read:packages` whose
+owner has read access to the package repository (and authorize organization SSO
+if required). Pass this secret to each API, CodeQL, and license workflow call,
+explicitly or via `secrets: inherit`. There is no fallback to the automatic
+`github.token`: it cannot read the package of another repository, and only
+turned a missing secret into a confusing 401.
+
+### Private audit starter (DT-002 AD-12)
+
+Issuer, Verifier and Wallet Unit Service are public repositories that compile
+in two modes, chosen by the Gradle property `enableAudit`: public (without the
+private audit starter, no-op audit trail) and full (with it, plus the
+`auditTest` task). The workflows use them as follows:
+
+| Workflow | Mode |
+|----------|------|
+| `ecs-api-pr.yml` | Job `build-public` always, with no secret and `-PenableAudit=false`: it is what a fork or an outside clone builds, and an import of the starter outside `src/audit` fails it. Job `build` (coverage, SonarCloud, Trivy) with `PACKAGES_READ_TOKEN` and `-PenableAudit=true`, only on PRs of the repository itself. DAST builds the image in full mode when the secret is there, in public mode otherwise |
+| `ecs-api-cd-dev.yml`, `ecs-api-release.yml` | With `enable-audit: true`: `-PenableAudit=true` and the Docker build-arg `ENABLE_AUDIT=true`. Before the image is published, its JAR (in `app_dir`, default `/app`) must contain `BOOT-INF/lib/auditoria-spring-boot-starter-*.jar` and `BOOT-INF/classes/**/StarterAuditTrailAdapter.class`, or the job fails. Without the secret the build fails |
+| `common-codeql-java.yml` | Full mode when the secret arrives (push to `main`, scheduled run, PRs of the repository), public mode when it does not (forks) |
+
+Consumer Dockerfiles that use the starter declare `ARG ENABLE_AUDIT` (empty by
+default) in the build stage and pass `-PenableAudit` to Gradle only when it has
+a value. No workflow uses `pull_request_target`: a PR from a fork never receives
+the secret.
 
 Build arguments are not a secure secret transport: do not persist these
 credentials with Dockerfile `ENV`, copy them into the final image, or print

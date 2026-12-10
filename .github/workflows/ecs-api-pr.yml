@@ -66,7 +66,25 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      full: ${{ steps.mode.outputs.full }}
+      packages_token: ${{ steps.mode.outputs.packages_token }}
     steps:
+      # Full build (with the private audit starter): only on PRs of this repository. A PR from a fork gets no
+      # secrets and only runs the public build; secrets are never handed to it through pull_request_target
+      # (DT-002 AD-12). A PR of this repository without PACKAGES_READ_TOKEN still runs the full build, which
+      # then fails with the message of build.gradle instead of being skipped in silence.
+      - name: Decide the build mode
+        id: mode
+        env:
+          HAS_PACKAGES_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN != '' }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          echo "full=${SAME_REPOSITORY}" >> "$GITHUB_OUTPUT"
+          echo "packages_token=${HAS_PACKAGES_TOKEN}" >> "$GITHUB_OUTPUT"
+          if [[ "${SAME_REPOSITORY}" != 'true' ]]; then
+            echo "::notice::PR from a fork: only the public build runs (no secrets)."
+          fi
+
       - name: Filter changed paths
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -80,10 +98,50 @@ jobs:
               - '!LICENSE'
               - '!.gitignore'
 
+  # Public build: what an outside clone or a fork builds, without any secret and with the audit starter forced
+  # off. Always runs. An import of com.eudistack.auditoria in src/main or src/test fails here (DT-002 AD-12).
+  # -PenableAudit is ignored by builds that do not use the starter.
+  build-public:
+    name: Build & Test (public)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+          cache: 'gradle'
+
+      - name: Make Gradlew Executable
+        run: chmod +x ./gradlew
+
+      - name: Build and test without the private audit starter
+        run: ./gradlew build -PenableAudit=false
+
+      - name: Upload Test Reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: test-reports-public
+          path: |
+            build/reports/tests/
+            build/test-results/
+          if-no-files-found: warn
+
+  # Full build: with the audit starter, its tests (auditTest), coverage, SonarCloud and Trivy. Only on PRs of
+  # this repository (see changes). There is no fallback to github.token: it cannot read the package of another
+  # repository, so without PACKAGES_READ_TOKEN the build fails with the message of build.gradle.
   build:
     name: Build & Test
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.full == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -101,9 +159,9 @@ jobs:
 
       - name: Build, test and run SonarCloud
         env:
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: ./gradlew build sonar --info
+        run: ./gradlew build sonar --info -PenableAudit=true
 
       - name: Publish JaCoCo Coverage
         if: always()
@@ -186,10 +244,14 @@ jobs:
           name: trivy-report
           path: build/reports/trivy-report.json
 
+  # Runs on the image of the full build when the PR has the secret, and on the public one otherwise (forks).
   dast-baseline:
     name: ZAP DAST Baseline
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    needs: [changes, build-public, build]
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.code != 'false'
+      && needs.build-public.result == 'success'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     env:
       CONTAINER_IMAGE: ${{ inputs.container_image }}
@@ -248,12 +310,17 @@ jobs:
       # to DAST (e.g. a test needing infra this container's build stage lacks).
       - name: Build Docker image
         env:
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+          HAS_PACKAGES_TOKEN: ${{ needs.changes.outputs.packages_token }}
         run: |
+          if [[ "${HAS_PACKAGES_TOKEN}" == 'true' ]]; then
+            audit_args=(--build-arg ENABLE_AUDIT=true --build-arg GITHUB_ACTOR --build-arg GITHUB_TOKEN)
+          else
+            audit_args=(--build-arg ENABLE_AUDIT=false)
+          fi
           docker build \
             --build-arg SKIP_TESTS=true \
-            --build-arg GITHUB_ACTOR \
-            --build-arg GITHUB_TOKEN \
+            "${audit_args[@]}" \
             -t "${CONTAINER_IMAGE}" .
 
       - name: Seed tenant_registry (sandbox)

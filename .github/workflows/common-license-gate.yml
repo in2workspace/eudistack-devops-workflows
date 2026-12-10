@@ -79,9 +79,12 @@ jobs:
         if: inputs.install_command != ''
         run: ${{ inputs.install_command }}
 
+      # No fallback to github.token: it cannot read the package of another repository, and its presence would turn
+      # the audit starter on in a fork, ending in a 401. Without PACKAGES_READ_TOKEN the Gradle builds that use the
+      # starter generate the SBOM of their public mode (DT-002 AD-12).
       - name: Generate CycloneDX SBOM
         env:
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: ${{ inputs.sbom_command }}
 
       - name: Evaluate licenses

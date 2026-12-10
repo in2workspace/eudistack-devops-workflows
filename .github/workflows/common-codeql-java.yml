@@ -61,10 +61,14 @@ jobs:
       - name: Make Gradlew Executable
         run: chmod +x ./gradlew
 
+      # Full mode (with the private audit starter, so src/audit is analysed) when PACKAGES_READ_TOKEN arrives: push
+      # to main, the scheduled run and PRs of this repository. Public mode when it does not (PRs from a fork), with
+      # no fallback to github.token, which cannot read the package of another repository (DT-002 AD-12).
       - name: Build
         env:
-          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN || github.token }}
-        run: ${{ inputs.build_command }}
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+          AUDIT_FLAG: ${{ secrets.PACKAGES_READ_TOKEN != '' && '-PenableAudit=true' || '-PenableAudit=false' }}
+        run: ${{ inputs.build_command }} "${AUDIT_FLAG}"
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@6f5948dfacef28e207b48d0905cf90c03365536d # v3
