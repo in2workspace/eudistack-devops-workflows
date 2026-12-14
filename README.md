@@ -85,7 +85,7 @@ private audit starter, no-op audit trail) and full (with it, plus the
 
 | Workflow | Mode |
 |----------|------|
-| `ecs-api-pr.yml` | Job `build-public` always, with no secret and `-PenableAudit=false`: it is what a fork or an outside clone builds, and an import of the starter outside `src/audit` fails it. Job `build` (coverage, SonarCloud, Trivy) with `PACKAGES_READ_TOKEN` and `-PenableAudit=true`, only on PRs of the repository itself. DAST builds the image in full mode when the secret is there, in public mode otherwise |
+| `ecs-api-pr.yml` | Job `build-public` always, with `-PenableAudit=false`: an import of the starter outside `src/audit` fails it. It receives `PACKAGES_READ_TOKEN` for dependencies published in GitHub Packages (the platform SDK); a PR from a fork has no secret, so there a build that needs such a dependency fails. Job `build` (coverage, SonarCloud, Trivy) with `PACKAGES_READ_TOKEN` and `-PenableAudit=true`, only on PRs of the repository itself. DAST builds the image in full mode when the secret is there, in public mode otherwise |
 | `ecs-api-cd-dev.yml`, `ecs-api-release.yml` | With `enable-audit: true`: `-PenableAudit=true` and the Docker build-arg `ENABLE_AUDIT=true`. Before the image is published, its JAR (in `app_dir`, default `/app`) must contain `BOOT-INF/lib/auditoria-spring-boot-starter-*.jar` and `BOOT-INF/classes/**/StarterAuditTrailAdapter.class`, or the job fails. Without the secret the build fails |
 | `common-codeql-java.yml` | Full mode when the secret arrives (push to `main`, scheduled run, PRs of the repository), public mode when it does not (forks) |
 
