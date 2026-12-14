@@ -28,7 +28,10 @@ on:
         description: Optional classic PAT with read:packages access to dependency repositories
         required: false
 
+# actions: read lets CodeQL read the workflow run when it uploads the results; GitHub requires it on
+# private repositories. A caller must grant it (and packages: read) or the job does not start.
 permissions:
+  actions: read
   contents: read
   packages: read
   security-events: write
