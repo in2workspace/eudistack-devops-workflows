@@ -98,9 +98,10 @@ jobs:
               - '!LICENSE'
               - '!.gitignore'
 
-  # Public build: what an outside clone or a fork builds, without any secret and with the audit starter forced
-  # off. Always runs. An import of com.eudistack.auditoria in src/main or src/test fails here (DT-002 AD-12).
-  # -PenableAudit is ignored by builds that do not use the starter.
+  # Public build: the build with the private audit starter forced off. Always runs. An import of
+  # com.eudistack.auditoria in src/main or src/test fails here (DT-002 AD-12). The token is passed so that builds
+  # that depend on the platform SDK, published in GitHub Packages, can resolve it; a PR from a fork gets no
+  # secrets. -PenableAudit is ignored by builds that do not use the starter.
   build-public:
     name: Build & Test (public)
     needs: changes
@@ -123,6 +124,8 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build and test without the private audit starter
+        env:
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: ./gradlew build -PenableAudit=false
 
       - name: Upload Test Reports
