@@ -42,7 +42,7 @@ try {
       new RegExp(`__${name}__`, 'g'),
     ];
     const before = rendered;
-    for (const pattern of patterns) rendered = rendered.replace(pattern, escaped);
+    for (const pattern of patterns) rendered = rendered.replace(pattern, () => escaped);
     if (rendered === before) {
       throw new Error(`Template has no placeholder for required variable '${name}'.`);
     }

@@ -12,6 +12,9 @@ await mkdir(root, { recursive: true });
 try {
   const app = path.join(root, 'app');
   await mkdir(path.join(app, 'assets'), { recursive: true });
+  await mkdir(path.join(app, 'a'), { recursive: true });
+  await writeFile(path.join(app, 'a', 'x.js'), 'nested\n');
+  await writeFile(path.join(app, 'a.js'), 'sibling\n');
   await writeFile(path.join(app, 'index.html'), '<html></html>\n');
   await writeFile(path.join(app, 'assets', 'main.123.js'), 'console.log("ok");\n');
   const first = path.join(root, 'first.json');

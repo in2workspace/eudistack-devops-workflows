@@ -52,7 +52,7 @@ async function collectFiles(root, current = '') {
       throw new Error(`Unsupported filesystem entry: '${relative}'.`);
     }
   }
-  return files;
+  return files.sort((left, right) => left.path.localeCompare(right.path, 'en'));
 }
 
 function canonicalPayload(files) {

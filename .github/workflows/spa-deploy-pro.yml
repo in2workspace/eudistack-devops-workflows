@@ -23,6 +23,10 @@ on:
         description: Release workflow run containing base artifact and evidence
         required: true
         type: string
+      release_workflow_sha:
+        description: Trusted full commit SHA of the central spa-release.yml revision that signed the release artifacts
+        required: true
+        type: string
       project_name:
         required: true
         type: string
@@ -99,6 +103,7 @@ jobs:
       BASE_ARCHIVE_DIGEST: ${{ inputs.base_archive_digest }}
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+      RELEASE_WORKFLOW_SHA: ${{ inputs.release_workflow_sha }}
       PROJECT_NAME: ${{ inputs.project_name }}
       REGION_CODE: ${{ inputs.region_code }}
       ENVIRONMENT: ${{ inputs.production_environment }}
@@ -119,6 +124,10 @@ jobs:
           [[ "$BASE_ARCHIVE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$RELEASE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RELEASE_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::release_workflow_sha must be the trusted 40-character central release workflow commit SHA."
+            exit 1
+          }
           [[ "$PROJECT_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$REGION_CODE" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$SPA_PREFIX" == /*/ && "$SPA_PREFIX" != *".."* ]]
@@ -203,8 +212,12 @@ jobs:
              and .staging.smoke == "passed"
              and (.staging.bucket | contains("-" + $environment + "-"))' \
             evidence/release-evidence.json > /dev/null
-          gh attestation verify spa-base.tar.gz --repo "$GITHUB_REPOSITORY"
-          gh attestation verify evidence/release-evidence.json --repo "$GITHUB_REPOSITORY"
+          gh attestation verify spa-base.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow in2workspace/eudistack-devops-workflows/.github/workflows/spa-release.yml \
+            --signer-digest "$RELEASE_WORKFLOW_SHA"
+          gh attestation verify evidence/release-evidence.json --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow in2workspace/eudistack-devops-workflows/.github/workflows/spa-release.yml \
+            --signer-digest "$RELEASE_WORKFLOW_SHA"
 
       - name: Render environment-specific PRO package
         id: package

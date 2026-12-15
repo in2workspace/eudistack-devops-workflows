@@ -223,6 +223,13 @@ successful monitoring. Manual fallback permits the same version only with the
 same base digest; an older version additionally requires
 `allow_downgrade: true` and a non-empty reason.
 
+Attestation verification pins both the central `spa-release.yml` signer and its
+commit SHA. Normal releases use their executing `job.workflow_sha`. Callers of
+`spa-deploy-pro.yml` must supply `release_workflow_sha`: the trusted full central
+workflow SHA pinned by the original release run, not the fallback workflow's
+current SHA. Obtain it from the original caller's pinned workflow reference,
+not from unverified artifact metadata.
+
 Minimum AWS IAM capabilities are scoped access to the named environment
 bucket (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`,
 with `HeadObject` covered by `s3:GetObject`) and CloudFront discovery/invalidation

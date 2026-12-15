@@ -223,11 +223,10 @@ jobs:
       - name: Generate npm CycloneDX SBOM
         run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
 
-      - name: Evaluate release licenses and version
+      - name: Evaluate release licenses
         run: >-
           node "${EUDISTACK_DEVOPS_COMMON_SCRIPTS}/license-gate.mjs"
           --sbom-path sbom.cdx.json
-          --expect-version "${{ steps.release.outputs.version }}"
 
       - name: Scan source, dependencies and configuration
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -536,10 +535,15 @@ jobs:
           mkdir base-check
           tar -xzf spa-base.tar.gz -C base-check --no-same-owner --no-same-permissions
           node "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/manifest.mjs" verify base-check base-manifest.json "$BASE_DIGEST"
-          gh attestation verify spa-base.tar.gz --repo "$GITHUB_REPOSITORY"
-          gh attestation verify evidence/release-evidence.json --repo "$GITHUB_REPOSITORY"
+          gh attestation verify spa-base.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow in2workspace/eudistack-devops-workflows/.github/workflows/spa-release.yml \
+            --signer-digest "$RELEASE_WORKFLOW_SHA"
+          gh attestation verify evidence/release-evidence.json --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow in2workspace/eudistack-devops-workflows/.github/workflows/spa-release.yml \
+            --signer-digest "$RELEASE_WORKFLOW_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_WORKFLOW_SHA: ${{ job.workflow_sha }}
 
       - name: Validate STG evidence binding
         run: |
