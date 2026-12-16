@@ -288,13 +288,18 @@ jobs:
           BUILD_OUTPUT: ${{ inputs.build_output }}
         run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" publish "$BUCKET" "$RELEASE_PREFIX" "$BUILD_OUTPUT" environment-manifest.json "${{ steps.package.outputs.digest }}"
 
-      - name: Activate DEV package
-        id: activate
-        run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "$RELEASE_PREFIX" "$LIVE_PREFIX"
+      # index.html goes live only after the invalidation, once every file of the package is in place (EUD-409).
+      - name: Stage DEV package content
+        id: stage
+        run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" stage "$BUCKET" "$RELEASE_PREFIX" "$LIVE_PREFIX"
 
       - name: Invalidate and wait for DEV CloudFront
         id: cloudfront
         run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" cloudfront-invalidations.json
+
+      - name: Activate DEV package
+        id: activate
+        run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "$RELEASE_PREFIX" "$LIVE_PREFIX"
 
       - name: Verify exact DEV live content
         run: bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" verify "$BUCKET" "$LIVE_PREFIX" environment-manifest.json "${{ steps.package.outputs.digest }}" live-verification
@@ -317,13 +322,15 @@ jobs:
         if: ${{ (failure() || cancelled()) && steps.published.outcome == 'success' && steps.finalized.outcome != 'success' && steps.previous.outputs.prefix != '' }}
         run: |
           set -euo pipefail
-          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" rollback \
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" stage \
             "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" restore-state \
             "$BUCKET" "$LIVE_PREFIX" deployment-state/current.json \
             "${{ steps.previous.outputs.prefix }}" "${{ steps.previous.outputs.version }}" "${{ steps.previous.outputs.package_digest }}"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" \
             "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" rollback-invalidations.json
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate \
+            "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" verify-release-live \
             "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX" \
             "${{ steps.previous.outputs.package_digest }}" rollback-verification
