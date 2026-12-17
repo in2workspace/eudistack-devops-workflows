@@ -27,8 +27,9 @@ EUDIStack applications.
   coverage, SonarCloud, informational Trivy, a served development build, and
   a ZAP Ajax baseline with a blocking High/Critical gate.
 - `spa-cd-dev.yml` - build and attest a DEV artifact, render runtime
-  configuration, publish an immutable S3 release, activate `/wallet/`,
-  invalidate every matching CloudFront distribution, verify, smoke test, and
+  configuration, publish an immutable S3 release, stage it in `/wallet/`,
+  invalidate every matching CloudFront distribution, activate the entry
+  points, verify, smoke test, and
   roll back on activation validation failure.
 - `spa-release.yml` - build the production SPA once from an exact
   `release/vX.Y.Z` branch, validate it in STG, promote that same base artifact
@@ -201,9 +202,30 @@ has its own package digest and separate `env.js` digest.
 Environment packages are stored under
 `s3://<bucket>/releases/v<version>/<package-digest>/` (DEV uses a commit/run
 release key). Activation copies the exact immutable prefix to the controlled
-live prefix with deletion of stale files. Static assets receive a one-year
-immutable cache policy. `assets/env.js`, `ngsw.json`, and `index.html` receive
-`no-store`; entry points are copied last.
+live prefix in two steps around the CloudFront invalidation, for deployments and
+rollbacks alike:
+
+1. `s3-deployment.sh stage` copies every file except the entry points, without
+   deleting anything, so the previous `index.html` keeps finding its files.
+2. `cloudfront.sh` invalidates `/<spa_prefix>/*` and waits for it.
+3. `s3-deployment.sh activate` copies the entry points, `index.html` last, and
+   then deletes the stale files.
+
+So `index.html` goes live only when every file of its version is in the live
+prefix and no edge serves an earlier copy of a file that keeps its name.
+
+A rollback runs the same steps with the previous prefix. If the invalidation
+fails during a rollback, `activate` and `restore-state` still run, so the live
+`index.html` and the recorded state never end up out of step with the texts;
+the rollback step then fails at the end.
+
+Files with a hash in their name receive a one-year immutable cache policy.
+`assets/i18n/` keeps the same file names from one build to the next, so it
+receives `no-cache`: browsers revalidate the texts on every load instead of
+keeping those of an earlier deployment (EUD-409). An application can also
+add a build identifier to their query string, so a browser asks for them again
+after a deployment; CloudFront ignores the query string, which is why
+`index.html` waits for the invalidation. `assets/env.js`, `ngsw.json`, and `index.html` receive `no-store`.
 
 Deployment state is outside the live prefix under `.eudistack-spa-state/`, so
 live `sync --delete` cannot remove it. Before activation the workflow snapshots
