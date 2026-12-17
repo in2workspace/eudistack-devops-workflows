@@ -471,15 +471,22 @@ jobs:
         run: |
           set -euo pipefail
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" stage "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
+          # Activate even if the invalidation fails: otherwise the new index.html would stay live with the
+          # previous texts. The failure is reported at the end (EUD-409).
+          invalidated=true
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" rollback-invalidations.json || invalidated=false
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" restore-state \
             "$BUCKET" "$LIVE_PREFIX" deployment-state/current.json \
             "${{ steps.previous.outputs.prefix }}" "${{ steps.previous.outputs.version }}" "${{ steps.previous.outputs.package_digest }}"
-          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" rollback-invalidations.json
-          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" verify-release-live \
             "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX" \
             "${{ steps.previous.outputs.package_digest }}" rollback-verification
           bash "${EUDISTACK_DEVOPS_COMMON_SCRIPTS}/smoke-http.sh" "$SMOKE_URL"
+          [[ "$invalidated" == true ]] || {
+            echo "::error::CloudFront invalidation failed during the rollback."
+            exit 1
+          }
 
   deploy-pro:
     name: Promote exact SPA artifact to PRO
@@ -691,12 +698,19 @@ jobs:
         run: |
           set -euo pipefail
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" stage "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
+          # Activate even if the invalidation fails: otherwise the new index.html would stay live with the
+          # previous texts. The failure is reported at the end (EUD-409).
+          invalidated=true
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" rollback-invalidations.json || invalidated=false
+          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" restore-state \
             "$BUCKET" "$LIVE_PREFIX" deployment-state/current.json \
             "${{ steps.previous.outputs.prefix }}" "${{ steps.previous.outputs.version }}" "${{ steps.previous.outputs.package_digest }}"
-          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/cloudfront.sh" "$CLOUDFRONT_COMMENT_PREFIX" "$LIVE_PREFIX" "${{ secrets.AWS_REGION }}" rollback-invalidations.json
-          bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" activate "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX"
           bash "${EUDISTACK_DEVOPS_SPA_SCRIPTS}/s3-deployment.sh" verify-release-live \
             "$BUCKET" "${{ steps.previous.outputs.prefix }}" "$LIVE_PREFIX" \
             "${{ steps.previous.outputs.package_digest }}" rollback-verification
           bash "${EUDISTACK_DEVOPS_COMMON_SCRIPTS}/smoke-http.sh" "$SMOKE_URL"
+          [[ "$invalidated" == true ]] || {
+            echo "::error::CloudFront invalidation failed during the rollback."
+            exit 1
+          }

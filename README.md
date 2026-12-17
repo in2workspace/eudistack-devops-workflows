@@ -214,6 +214,11 @@ rollbacks alike:
 So `index.html` goes live only when every file of its version is in the live
 prefix and no edge serves an earlier copy of a file that keeps its name.
 
+A rollback runs the same steps with the previous prefix. If the invalidation
+fails during a rollback, `activate` and `restore-state` still run, so the live
+`index.html` and the recorded state never end up out of step with the texts;
+the rollback step then fails at the end.
+
 Files with a hash in their name receive a one-year immutable cache policy.
 `assets/i18n/` keeps the same file names from one build to the next, so it
 receives `no-cache`: browsers revalidate the texts on every load instead of

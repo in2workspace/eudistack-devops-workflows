@@ -9,7 +9,9 @@ mkdir -p "$root/bin" "$root/s3/test-bucket/wallet/assets/i18n" "$root/work"
 # The live site before the first deployment with state: a legacy index.html, its code and its texts.
 printf 'legacy\n' > "$root/s3/test-bucket/wallet/index.html"
 printf 'legacy code\n' > "$root/s3/test-bucket/wallet/main.legacy.js"
-printf '{"a":"legacy"}\n' > "$root/s3/test-bucket/wallet/assets/i18n/es.json"
+# The texts of the legacy and of the new version have the same length: `aws s3 sync` skips an object of the same
+# size whose destination is newer, which the mock reproduces, so only `cp --recursive` copies it in a rollback.
+printf '{"a":"old"}\n' > "$root/s3/test-bucket/wallet/assets/i18n/es.json"
 
 # Mock of the AWS CLI over a folder per bucket. It honours --exclude and --delete like `aws s3 sync`, and keeps
 # the Cache-Control of each object in a parallel folder ($MOCK_S3_META) so the tests can read it.
@@ -48,7 +50,7 @@ excluded() {
 
 # `s3 cp --recursive` behaves here as a sync without --delete (the mock copies every file in both).
 if [[ "$1 $2" == "s3 sync" || ( "$1 $2" == "s3 cp" && " $* " == *" --recursive "* ) ]]; then
-  source="$3"; destination="$4"; shift 4
+  command="$2"; source="$3"; destination="$4"; shift 4
   delete=false; cache=""; excludes=()
   while (( $# )); do
     case "$1" in
@@ -68,6 +70,12 @@ if [[ "$1 $2" == "s3 sync" || ( "$1 $2" == "s3 cp" && " $* " == *" --recursive "
       relative="${file#"$from"/}"
       excluded "$relative" && continue
       mkdir -p "$(dirname "$to/$relative")"
+      # `aws s3 sync` between S3 prefixes skips an object of the same size whose destination is newer. That is what
+      # makes sync unfit for staging a rollback, so `cp --recursive` (which always copies) must keep being used.
+      if [[ "$command" == sync && -f "$to/$relative" && "$to/$relative" -nt "$file" \
+            && "$(wc -c < "$to/$relative")" == "$(wc -c < "$file")" ]]; then
+        continue
+      fi
       cp "$file" "$to/$relative"
       put_meta "${source%/}/$relative" "${destination%/}/$relative" "$cache"
     done < <(find "$from" -type f -print0)
@@ -216,7 +224,7 @@ grep -q "^base_artifact_digest=$digest$" "$GITHUB_OUTPUT"
 # A rollback takes the same two steps: the recovered version's texts are live, then its index.html.
 bash "$script" stage test-bucket "$previous_prefix" wallet
 expect_content wallet/index.html new
-expect_content wallet/assets/i18n/es.json '{"a":"legacy"}'
+expect_content wallet/assets/i18n/es.json '{"a":"old"}'
 bash "$script" activate test-bucket "$previous_prefix" wallet
 expect_content wallet/index.html legacy
 expect_absent wallet/main.new.js
@@ -225,12 +233,77 @@ expect_absent wallet/assets/env.js
 bash "$script" verify-release-live test-bucket "$previous_prefix" wallet "$previous_digest" "$root/rollback-check"
 
 # EUD-409: in every workflow, deployment and rollback alike, each stage is followed by the CloudFront invalidation
-# and then by activate, which publishes index.html.
-for workflow in spa-cd-dev.yml spa-release.yml spa-deploy-pro.yml; do
+# and then by activate, which publishes index.html. The exact number of activations is required, so removing a
+# rollback does not go unnoticed: deployment and rollback of spa-cd-dev.yml and spa-deploy-pro.yml (2 each), and of
+# STG and PRO in spa-release.yml (4).
+expected_sequences() {
+  local count="$1" result="" i
+  for ((i = 0; i < count; i++)); do result+="stage cloudfront activate "; done
+  printf '%s' "$result"
+}
+for entry in spa-cd-dev.yml:2 spa-release.yml:4 spa-deploy-pro.yml:2; do
+  workflow="${entry%%:*}"; count="${entry##*:}"
   sequence="$(grep -oE 's3-deployment\.sh" (stage|activate|rollback)|cloudfront\.sh' "$workflows/$workflow" \
     | sed -E 's/^s3-deployment\.sh" //; s/^cloudfront\.sh$/cloudfront/' | tr '\n' ' ')"
-  [[ -n "$sequence" && "$sequence" =~ ^(stage\ cloudfront\ activate\ )+$ ]] \
-    || fail_test "$workflow publishes in the order '$sequence', expected 'stage cloudfront activate' for each activation"
+  [[ "$sequence" == "$(expected_sequences "$count")" ]] \
+    || fail_test "$workflow publishes in the order '$sequence', expected $count times 'stage cloudfront activate'"
+done
+
+# EUD-409: if the invalidation fails during a rollback, activate and restore-state still run (otherwise the new
+# index.html would stay live with the previous texts) and the step exits non-zero at the end. Each rollback step of
+# the workflows is run against the mock, with a cloudfront.sh that fails.
+fake_scripts="$root/fake-spa-scripts"; fake_common="$root/fake-common-scripts"
+mkdir -p "$fake_scripts" "$fake_common"
+cp "$(dirname "$script")/s3-deployment.sh" "$(dirname "$script")/manifest.mjs" "$fake_scripts/"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_common/smoke-http.sh"
+rollback_step() {
+  # Prints the run script of the rollback step n (1-based) of a workflow, with the expressions resolved.
+  awk -v n="$2" '
+    /^ *- name: Roll back/ { seen++; inside = (seen == n); next }
+    inside && /^ *run: \|/ { collecting = 1; next }
+    collecting && /^ {0,9}[^ ]/ { exit }
+    collecting { sub(/^ {10}/, ""); print }
+  ' "$workflows/$1" | tr -d '\r' | sed \
+    -e "s|\${{ steps.previous.outputs.prefix }}|$previous_prefix|g" \
+    -e "s|\${{ steps.previous.outputs.version }}|0.0.0|g" \
+    -e "s|\${{ steps.previous.outputs.package_digest }}|$previous_digest|g" \
+    -e 's|\${{ secrets.AWS_REGION }}|eu-west-1|g'
+}
+run_rollback() {
+  local workflow="$1" n="$2" cloudfront_exit="$3" status=0
+  # Back to the state after a deployment: the new version live, with its state recorded.
+  bash "$script" stage test-bucket releases/1.0.0 wallet
+  bash "$script" activate test-bucket releases/1.0.0 wallet
+  bash "$script" finalize test-bucket wallet "$previous_prefix" 0.0.0 "$previous_digest" \
+    releases/1.0.0 1.0.0 "$digest" 0123456789abcdef0123456789abcdef01234567 "$digest" "$digest"
+  printf '#!/usr/bin/env bash\nexit %s\n' "$cloudfront_exit" > "$fake_scripts/cloudfront.sh"
+  rollback_step "$workflow" "$n" > "$root/rollback-step.sh"
+  [[ -s "$root/rollback-step.sh" ]] || fail_test "no rollback step $n found in $workflow"
+  mkdir -p "$root/rollback-work"
+  (
+    cd "$root/rollback-work"
+    export BUCKET=test-bucket LIVE_PREFIX=wallet CLOUDFRONT_COMMENT_PREFIX=test SMOKE_URL=http://localhost
+    export EUDISTACK_DEVOPS_SPA_SCRIPTS="$fake_scripts" EUDISTACK_DEVOPS_COMMON_SCRIPTS="$fake_common"
+    bash "$root/rollback-step.sh" > "$root/rollback-step.log" 2>&1
+  ) || status=$?
+  printf '%s' "$status"
+}
+rollbacks="spa-cd-dev.yml:1 spa-release.yml:1 spa-release.yml:2 spa-deploy-pro.yml:1"
+for entry in $rollbacks; do
+  workflow="${entry%%:*}"; n="${entry##*:}"
+  status="$(run_rollback "$workflow" "$n" 1)"
+  [[ "$status" != 0 ]] || fail_test "$workflow rollback $n succeeded although the CloudFront invalidation failed"
+  grep -q 'CloudFront invalidation failed during the rollback' "$root/rollback-step.log" \
+    || fail_test "$workflow rollback $n did not report the invalidation failure"
+  expect_content wallet/index.html legacy
+  expect_content wallet/assets/i18n/es.json '{"a":"old"}'
+  : > "$GITHUB_OUTPUT"
+  bash "$script" inspect test-bucket wallet "$root/work-after-rollback"
+  grep -q '^version=0.0.0$' "$GITHUB_OUTPUT" || fail_test "$workflow rollback $n did not restore the deployment state"
+  # With a working invalidation the same step succeeds.
+  status="$(run_rollback "$workflow" "$n" 0)"
+  [[ "$status" == 0 ]] || fail_test "$workflow rollback $n failed with a working invalidation: $(tail -5 "$root/rollback-step.log")"
+  expect_content wallet/index.html legacy
 done
 
 echo "s3 deployment tests passed"
