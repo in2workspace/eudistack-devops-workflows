@@ -38,9 +38,16 @@ download_prefix() {
 
 upload_content() {
   local bucket="$1" prefix="$2" directory="$3"
+  # Files with a hash in their name: kept for a year.
   aws s3 sync "$directory/" "s3://${bucket}/${prefix}/" \
-    --delete --exclude 'index.html' --exclude 'ngsw.json' --exclude 'assets/env.js' \
+    --delete --exclude 'index.html' --exclude 'ngsw.json' --exclude 'assets/env.js' --exclude 'assets/i18n/*' \
     --cache-control 'public,max-age=31536000,immutable' --only-show-errors
+  # The texts keep their name from one build to the next: the browser revalidates them on every load, so it never
+  # keeps the texts of an earlier deployment for a year (EUD-409).
+  if [[ -d "$directory/assets/i18n" ]]; then
+    aws s3 sync "$directory/assets/i18n/" "s3://${bucket}/${prefix}/assets/i18n/" \
+      --delete --cache-control 'no-cache' --only-show-errors
+  fi
   for entry in assets/env.js ngsw.json index.html; do
     if [[ -f "$directory/$entry" ]]; then
       aws s3 cp "$directory/$entry" "s3://${bucket}/${prefix}/${entry}" \
@@ -128,18 +135,33 @@ publish() {
     --cache-control 'no-store,max-age=0' --content-type application/json --only-show-errors
 }
 
+# Activation has two steps around the CloudFront invalidation, so that index.html, the entry point that names the
+# files of a version, only goes live once every file of that version is in the live prefix and no edge serves an
+# earlier copy of a file that keeps its name, such as the texts (EUD-409). The workflows run:
+#   stage -> cloudfront.sh (invalidate and wait) -> activate
+# for a deployment and for a rollback alike.
+
+# Step 1: copies the content of the version, except the entry points, without deleting anything, so the live
+# index.html (still the previous one) keeps finding its files. cp, not sync: sync skips an object whose source is
+# older and has the same size, which in a rollback would leave the texts of the newer version live.
+stage() {
+  local bucket="$1" source live
+  source="$(normalize_prefix "$2")"
+  live="$(normalize_prefix "$3")"
+  [[ "$source" != "$live" ]] || fail "Immutable and live prefixes must differ."
+  aws s3 cp "s3://${bucket}/${source}/" "s3://${bucket}/${live}/" --recursive \
+    --exclude '.eudistack-manifest.json' \
+    --exclude 'index.html' --exclude 'ngsw.json' --exclude 'assets/env.js' \
+    --only-show-errors
+}
+
+# Step 2, after the invalidation: publishes the entry points, index.html last, and then removes the files of the
+# previous version.
 activate() {
   local bucket="$1" source live
   source="$(normalize_prefix "$2")"
   live="$(normalize_prefix "$3")"
   [[ "$source" != "$live" ]] || fail "Immutable and live prefixes must differ."
-  aws s3 sync "s3://${bucket}/${source}/" "s3://${bucket}/${live}/" \
-    --delete --exclude '.eudistack-manifest.json' \
-    --exclude 'index.html' --exclude 'ngsw.json' --exclude 'assets/env.js' \
-    --only-show-errors
-  if aws s3api head-object --bucket "$bucket" --key "${live}/.eudistack-manifest.json" > /dev/null 2>&1; then
-    aws s3 rm "s3://${bucket}/${live}/.eudistack-manifest.json" --only-show-errors
-  fi
   for entry in assets/env.js ngsw.json index.html; do
     if aws s3api head-object --bucket "$bucket" --key "${source}/${entry}" > /dev/null 2>&1; then
       aws s3 cp "s3://${bucket}/${source}/${entry}" "s3://${bucket}/${live}/${entry}" \
@@ -150,6 +172,13 @@ activate() {
       fi
     fi
   done
+  aws s3 sync "s3://${bucket}/${source}/" "s3://${bucket}/${live}/" \
+    --delete --exclude '.eudistack-manifest.json' \
+    --exclude 'index.html' --exclude 'ngsw.json' --exclude 'assets/env.js' \
+    --only-show-errors
+  if aws s3api head-object --bucket "$bucket" --key "${live}/.eudistack-manifest.json" > /dev/null 2>&1; then
+    aws s3 rm "s3://${bucket}/${live}/.eudistack-manifest.json" --only-show-errors
+  fi
 }
 
 verify() {
@@ -238,8 +267,12 @@ case "${1:-}" in
     [[ "$#" == 6 ]] || fail "Usage: $0 publish BUCKET RELEASE_PREFIX DIRECTORY MANIFEST DIGEST"
     publish "$2" "$3" "$4" "$5" "$6"
     ;;
-  activate|rollback)
-    [[ "$#" == 4 ]] || fail "Usage: $0 ${1} BUCKET SOURCE_PREFIX LIVE_PREFIX"
+  stage)
+    [[ "$#" == 4 ]] || fail "Usage: $0 stage BUCKET SOURCE_PREFIX LIVE_PREFIX"
+    stage "$2" "$3" "$4"
+    ;;
+  activate)
+    [[ "$#" == 4 ]] || fail "Usage: $0 activate BUCKET SOURCE_PREFIX LIVE_PREFIX"
     activate "$2" "$3" "$4"
     ;;
   verify)
@@ -259,6 +292,6 @@ case "${1:-}" in
     restore_state "$2" "$3" "$4" "$5" "$6" "$7"
     ;;
   *)
-    fail "Usage: $0 {inspect|publish|activate|verify|verify-release-live|rollback|finalize|restore-state} ..."
+    fail "Usage: $0 {inspect|publish|stage|activate|verify|verify-release-live|finalize|restore-state} ..."
     ;;
 esac
